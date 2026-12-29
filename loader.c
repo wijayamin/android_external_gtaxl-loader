@@ -161,16 +161,25 @@ static const char *sboot_bootargs(const void *fdt)
  * table from its last byte, and so does the panel driver from the
  * compatible. The DTB describes the BOE panel, id 0x00.
  */
-static const struct {
+struct panel_map {
 	unsigned char id;
-	const char compatible[40];
-} panels[] = {
+	const char compatible[48];
+};
+
+static const struct panel_map gtaxl_panels[] = {
 	{ 0x01, "chunghwa,hx8279d-gtaxl\0himax,hx8279" },
 	{ 0x03, "boe,hx8279d-gtaxl-v2\0himax,hx8279" },
 };
 
+static const struct panel_map gtanotexl_panels[] = {
+	{ 0x01, "chunghwa,hx8279d-gtanotexl\0himax,hx8279" },
+	{ 0x03, "boe,hx8279d-gtanotexl-v2\0himax,hx8279" },
+};
+
 static void set_panel(void *fdt, const char *sargs)
 {
+	const struct panel_map *map = gtaxl_panels;
+	size_t count = sizeof(gtaxl_panels) / sizeof(gtaxl_panels[0]);
 	unsigned long lcdtype = 0;
 	char val[16];
 	const char *c;
@@ -178,6 +187,11 @@ static void set_panel(void *fdt, const char *sargs)
 	int node;
 
 	node = fdt_node_offset_by_compatible(fdt, -1, "boe,hx8279d-gtaxl");
+	if (node < 0) {
+		node = fdt_node_offset_by_compatible(fdt, -1, "boe,hx8279d-gtanotexl");
+		map = gtanotexl_panels;
+		count = sizeof(gtanotexl_panels) / sizeof(gtanotexl_panels[0]);
+	}
 	if (node < 0)
 		return;
 	if (!sargs || cmdline_get(sargs, "lcdtype", val, sizeof(val)) <= 0) {
@@ -189,16 +203,40 @@ static void set_panel(void *fdt, const char *sargs)
 	if ((lcdtype & 0xff) == 0x00)
 		return;
 	loader_log("lcdtype", lcdtype);
-	for (i = 0; i < sizeof(panels) / sizeof(panels[0]); i++) {
-		const char *p = panels[i].compatible;
+	for (i = 0; i < count; i++) {
+		const char *p = map[i].compatible;
 
-		if ((lcdtype & 0xff) != panels[i].id)
+		if ((lcdtype & 0xff) != map[i].id)
 			continue;
 		/* two strings: the panel and the DriverIC fallback */
 		fdt_setprop(fdt, node, "compatible", p,
 			    strlen(p) + 1 + strlen(p + strlen(p) + 1) + 1);
 		return;
 	}
+}
+
+/*
+ * Pass the real hardware board revision from S-BOOT to the Shannon 315 modem
+ * node when present, so one image works across SM-P585 / SM-P585Y revisions.
+ */
+static void set_board_rev(void *fdt, const char *sargs)
+{
+	unsigned int rev = 0;
+	char val[16];
+	const char *c;
+	int node;
+
+	if (!sargs || cmdline_get(sargs, "androidboot.revision", val, sizeof(val)) <= 0)
+		return;
+	if (val[0] < '0' || val[0] > '9')
+		return;
+	for (c = val; *c >= '0' && *c <= '9'; c++)
+		rev = rev * 10 + (unsigned int)(*c - '0');
+	node = fdt_node_offset_by_compatible(fdt, -1, "samsung,exynos7870-modem");
+	if (node < 0)
+		return;
+	fdt_setprop_u32(fdt, node, "samsung,board-revision", rev);
+	loader_log("rev", rev);
 }
 
 /* Cold start with the charger as power-on source */
@@ -464,6 +502,7 @@ void __attribute__((noreturn)) loader_main(const void *sboot_fdt)
 	if (err)
 		fail(p);
 	set_panel(fdt, sargs);
+	set_board_rev(fdt, sargs);
 	set_asv(fdt);
 	set_addresses(fdt);
 	set_seed(fdt, t_entry, val);
